@@ -236,6 +236,98 @@ mosaico <- function(casos, tipo, excluir_m3 = character(0), titulo, subtitulo, n
   guardar(fig, nombre, ancho = 7.5, alto = alto)
 }
 
+## Gráfico individual de una interacción, en estilo académico: rectas del NSE
+## a −1 y +1 DE del moderador con IC 95 %, pendiente rotulada en cada recta y
+## un recuadro con los estadísticos de la interacción (β, EE, p, cambio).
+pendiente_individual <- function(casos, pais, pais_nombre, modelo, variable) {
+  cs <- casos %>% filter(Pais == pais, Modelo == modelo, Variable == variable)
+  cl <- clasif %>% filter(Pais == pais, Modelo == modelo, Variable == variable)
+  stopifnot(nrow(cs) == 1, nrow(cl) == 1)
+  etiqueta <- tolower(cs$Etiqueta)
+  fmt2 <- function(x) sub("-", "−", formatC(x, format = "f", digits = 2,
+                                            decimal.mark = tr(",", ".")))
+  ## p con tres decimales: "0,037" en español, ".037" en inglés (estilo APA)
+  fmtp <- function(p) {
+    if (p < 0.001) return(tr("< 0,001", "< .001"))
+    p <- floor(p * 1000 + 0.5 + 1e-9) / 1000   # 0,0365 → 0,037 (como en el manuscrito)
+    paste("=", tr(formatC(p, format = "f", digits = 3, decimal.mark = ","),
+                  sub("^0", "", formatC(p, format = "f", digits = 3))))
+  }
+  sd_lbl <- tr("DE", "SD")
+  d <- pred %>% filter(Pais == pais, Modelo == modelo, Variable == variable) %>%
+    mutate(Nivel = factor(Nivel, levels = niveles))
+  fin <- d %>% group_by(Nivel) %>% slice_max(nse_cwc, n = 1) %>% ungroup() %>%
+    mutate(txt = paste0(if_else(Nivel == "+1 DE",
+                                tr("Alto", "High"), tr("Bajo", "Low")),
+                        " (", sub("-", "−", Nivel) %>% sub("DE", sd_lbl, .), ")\n",
+                        "b = ", fmt1(if_else(Nivel == "-1 DE", cs$Pendiente_menos1DE,
+                                             cs$Pendiente_mas1DE))))
+  ## Si las rectas terminan muy juntas, se separan los rótulos en vertical
+  ## (manteniendo arriba el de la recta que termina más alto)
+  y_rng   <- range(c(d$lo, d$hi))
+  sep_min <- 0.14 * diff(y_rng)
+  fin <- fin %>% arrange(pred) %>%
+    mutate(y_lab = if (diff(pred) < sep_min) mean(pred) + c(-1, 1) * sep_min / 2 else pred)
+  estad <- paste0(
+    tr("Interacción ", "Interaction "), modelo, ": β = ", fmt2(cl$Beta_interaccion),
+    ", ", tr("EE", "SE"), " = ", fmt2(cl$SE), ", p ", fmtp(cl$p_valor), "\n",
+    tr("Cambio en la pendiente del NSE: ", "Change in SES slope: "),
+    if_else(cs$Cambio_pct > 0, "+", "−"),
+    formatC(abs(cs$Cambio_pct), format = "f", digits = 0), tr(" %", "%"))
+  ggplot(d, aes(x = nse_cwc, y = pred, colour = Nivel, fill = Nivel)) +
+    geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.15, colour = NA) +
+    geom_line(linewidth = 0.9) +
+    ## Rótulos: el de −1 DE en un azul más oscuro que su recta, para que se lea
+    geom_text(data = fin, aes(y = y_lab, label = txt, colour = NULL),
+              colour = c("#3f7fd0", "#184f95")[as.integer(fin$Nivel)],
+              hjust = 0, nudge_x = 0.08, size = 3, lineheight = 0.95) +
+    annotate("label", x = min(d$nse_cwc), y = y_rng[2], label = estad,
+             hjust = 0, vjust = 1, size = 2.9, lineheight = 1.05,
+             fill = "white", colour = col_ink, label.size = 0.25,
+             label.padding = unit(0.35, "lines")) +
+    scale_colour_manual(values = col_niv, guide = "none") +
+    scale_fill_manual(values = col_niv, guide = "none") +
+    scale_x_continuous(breaks = -1:1, labels = c("−1", "0", "1"),
+                       expand = expansion(mult = c(0.03, 0.30))) +
+    scale_y_continuous(breaks = scales::breaks_pretty(n = 6),
+                       expand = expansion(mult = c(0.03, 0.12))) +
+    ## M3: moderador agregado (promedio escolar, DE entre escuelas);
+    ## M4: moderador percibido (desviación del estudiante, DE dentro de la escuela)
+    labs(title = if (modelo == "M3")
+                   tr(paste0(pais_nombre, ": pendiente del NSE según el ", etiqueta, " de la escuela"),
+                      paste0(pais_nombre, ": SES slope by school-level ", etiqueta))
+                 else
+                   tr(paste0(pais_nombre, ": pendiente del NSE según el ", etiqueta,
+                             " percibido por el estudiante"),
+                      paste0(pais_nombre, ": SES slope by student-perceived ", etiqueta)),
+         x = tr("NSE del estudiante (centrado en la media de la escuela)",
+                "Student SES (centred on the school mean)"),
+         y = tr("Conocimiento cívico predicho", "Predicted civic knowledge"),
+         caption = paste0(
+           tr("Nota. Rectas predichas con IC 95 % para una escuela promedio.\n",
+              "Note. Predicted lines with 95% CI for an average school.\n"),
+           if (modelo == "M3")
+             tr(paste0("Moderador (promedio escolar) a ±1 ", sd_lbl, " entre escuelas"),
+                paste0("Moderator (school mean) at ±1 ", sd_lbl, " between schools"))
+           else
+             tr(paste0("Moderador (desviación del estudiante respecto de su escuela) a ±1 ",
+                       sd_lbl, " dentro de la escuela"),
+                paste0("Moderator (student deviation from the school mean) at ±1 ",
+                       sd_lbl, " within schools")),
+           tr("; b = pendiente del NSE.", "; b = SES slope."))) +
+    coord_cartesian(clip = "off") +
+    theme_classic(base_size = 9) +
+    theme(plot.title = element_text(colour = col_ink, face = "bold", size = 10),
+          plot.title.position = "plot",
+          plot.caption = element_text(colour = "#52514e", hjust = 0, size = 7),
+          plot.caption.position = "plot",
+          axis.title = element_text(colour = col_ink),
+          axis.text = element_text(colour = "#52514e"),
+          axis.line = element_line(colour = "#52514e", linewidth = 0.3),
+          axis.ticks = element_line(colour = "#52514e", linewidth = 0.3),
+          panel.grid.major.y = element_line(colour = col_grid, linewidth = 0.25))
+}
+
 ## -------------------------------------------------------------------
 ## Construcción de las figuras en cada idioma
 ## -------------------------------------------------------------------
@@ -389,6 +481,19 @@ for (idioma in idiomas) {
                          "Interactions with p < .05 and a positive coefficient (2 of 189 in M3; 7 of 168 in M4)"),
           nota = nota_comun,
           nombre = "figuraS1_mosaico_aceleracion", alto = 6.5)
+
+  ## -----------------------------------------------------------------
+  ## Gráfico individual: México, M3 × aprendizaje cívico
+  ## -----------------------------------------------------------------
+
+  guardar(pendiente_individual(casos, "MEX", tr("México", "Mexico"), "M3", "s_civlrn"),
+          "pendiente_mex_aprendizaje_civico", ancho = 6.5, alto = 4.5)
+
+  ## Italia: aprendizaje cívico en M3 (agregado) y M4 (percibido)
+  guardar(pendiente_individual(casos, "ITA", tr("Italia", "Italy"), "M3", "s_civlrn"),
+          "pendiente_ita_m3_aprendizaje_civico", ancho = 6.5, alto = 4.5)
+  guardar(pendiente_individual(casos, "ITA", tr("Italia", "Italy"), "M4", "s_civlrn"),
+          "pendiente_ita_m4_aprendizaje_civico", ancho = 6.5, alto = 4.5)
 
   cat("✓ Figuras guardadas en", file.path(dir_fig, idioma), "\n")
 }
